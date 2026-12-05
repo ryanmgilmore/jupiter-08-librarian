@@ -4,6 +4,8 @@
  *
  *   const midi = await PanelMidi.connect({ channel: 2, onCC: (cc, v) => ..., onState: (s) => ... });
  *   midi.send([[cc, value], ...]);   // into the unit's edit buffer; the unit never saves from MIDI
+ *   midi.controllers();               // names of the other MIDI inputs (keyboards, control surfaces)
+ *   midi.useController(name, (ch, cc, v) => ...);  // listen to one of them; null stops
  *
  * Browsers without Web MIDI (Safari) get available() === false and the page works as before. The
  * unit enumerates two ports, "JUPITER-08" and "JUPITER-08 CTRL"; panel CCs travel on the first.
@@ -21,6 +23,17 @@
     if (!available()) throw new Error("This browser has no Web MIDI (try Chrome or Edge)");
     const access = await navigator.requestMIDIAccess({ sysex: false });
     let input = null, output = null, ch = channel;
+    let ctlName = null, ctlPort = null, onCtl = null;  // the chosen controller, kept by name across replugging
+    const others = () => [...access.inputs.values()].filter((p) => !p.name.includes(NAME));
+    const ctlListen = (e) => {
+      const [st, a, b] = e.data;
+      if ((st & 0xf0) === 0xb0 && onCtl) onCtl((st & 0x0f) + 1, a, b);
+    };
+    const attachCtl = () => {
+      if (ctlPort) ctlPort.onmidimessage = null;
+      ctlPort = ctlName ? others().find((p) => p.name === ctlName) || null : null;
+      if (ctlPort) ctlPort.onmidimessage = ctlListen;
+    };
     const listen = (e) => {
       const [st, a, b] = e.data;
       if ((st & 0xf0) === 0xb0 && (st & 0x0f) === ch - 1) onCC(a, b);
@@ -30,7 +43,9 @@
       input = pick(access.inputs);
       output = pick(access.outputs);
       if (input) input.onmidimessage = listen;
-      onState({ input: input && input.name, output: output && output.name });
+      attachCtl();
+      onState({ input: input && input.name, output: output && output.name, controllers: others().map((p) => p.name),
+                controller: ctlPort && ctlPort.name });
     };
     access.onstatechange = attach;  // the unit plugged in or switched on after the page opened
     attach();
@@ -44,7 +59,11 @@
         ccs.forEach(([cc, v], i) => output.send([0xb0 | (ch - 1), cc, v], t0 + 2 * i));
         return true;
       },
-      close() { access.onstatechange = null; if (input) input.onmidimessage = null; },
+      controllers: () => others().map((p) => p.name),
+      /** Listen to the input of this name for CCs, handler(channel 1-16, cc, value); the name is kept, so
+       * the controller is picked up again when it is plugged back in. Returns whether it is present now. */
+      useController(name, handler) { ctlName = name || null; onCtl = handler || null; attachCtl(); return !!ctlPort; },
+      close() { access.onstatechange = null; if (input) input.onmidimessage = null; if (ctlPort) ctlPort.onmidimessage = null; },
     };
   }
 

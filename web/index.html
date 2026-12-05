@@ -214,6 +214,20 @@ header.shell h1 { font-size: 16px; margin: 0; letter-spacing: .02em; }
 .vscope .jp-panel .ctl-label { fill: var(--faceInk); font: 600 9px -apple-system, sans-serif; letter-spacing: .04em; }
 .vscope .jp-panel .hit { fill: transparent; }
 .vscope .jp-panel .ctl:hover .hit, .vscope .jp-panel .ctl.lit .hit { fill: rgba(255, 255, 255, .05); }
+.vscope .jp-panel.editable .ctl { touch-action: none; cursor: ns-resize; -webkit-user-select: none; user-select: none; }
+.vscope .jp-panel.editable .ctl.is-switch { cursor: pointer; }
+.vscope .jp-panel.editable .ctl.dragging .hit { fill: rgba(255, 255, 255, .09); }
+.vscope .jp-panel.learning .ctl { cursor: crosshair; }
+.vscope .jp-panel.learning .ctl:hover .hit { fill: rgba(255, 170, 60, .14); }
+.vscope .jp-panel .ctl.learnsel .hit { fill: rgba(255, 170, 60, .22); }
+.vscope #ctlBar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 13px; color: var(--muted); margin: 8px 2px 0; }
+.vscope #ctlBar select, .vscope #ctlBar button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; background: var(--bg); color: var(--ink); cursor: pointer; }
+.vscope #ctlBar button:disabled { opacity: .5; cursor: default; }
+.vscope #ctlBar button.on { border-color: var(--warn); color: var(--warn); }
+.vscope #ctlList { display: flex; flex-wrap: wrap; gap: 4px 6px; flex-basis: 100%; }
+.vscope #ctlList:empty { display: none; }
+.vscope #ctlList span { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: 5px; padding: 1px 2px 1px 7px; color: var(--ink); }
+.vscope #ctlList button { border: 0; padding: 0 5px; background: none; color: var(--muted); }
 .vscope .jp-panel .tick { stroke: var(--faceMuted); stroke-width: 1; }
 .vscope .jp-panel .tick.major { stroke: var(--faceInk); }
 .vscope .jp-panel .scale { fill: var(--faceMuted); font: 600 8px -apple-system, sans-serif; }
@@ -364,9 +378,17 @@ Saving a preset does not save edits to its patches: save each patch to its own s
       <div class="title"><span class="loc" id="pLoc"></span><span class="name" id="pName"></span><span class="edited" id="pEdited" hidden>moved on the unit (not saved)</span></div>
       <div class="scroller" id="panelHost"></div>
       <div id="info"></div>
+      <div id="ctlBar" hidden>
+        <label>Controller <select id="ctlIn" aria-label="MIDI controller"></select></label>
+        <button id="ctlLearn" type="button" disabled title="Click a panel control, then move a knob, fader or button on the controller. Repeat for more; press Done when finished.">Assign…</button>
+        <span id="ctlStatus"></span>
+        <div id="ctlList"></div>
+      </div>
       <div class="legend">The panel has one set of ENV sliders behind an ENV SELECT switch; here ENV-1 and ENV-2 are drawn
         side by side. A minus sign on VCF ENV MOD is the filter envelope's stored polarity.
-        Hover a control for its CC and stored value. ↑/↓ moves through patches.</div>
+        Hover a control for its CC and stored value. Drag a fader or knob (Shift for fine) or click a switch
+        position to edit; with MIDI connected each move goes to the unit's edit buffer, and nothing is saved.
+        ↑/↓ moves through patches.</div>
     </div>
     <div id="menuCard" class="card" hidden style="margin-top:16px">
       <h2>Menu settings</h2>

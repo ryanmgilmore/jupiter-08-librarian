@@ -11,6 +11,7 @@ const hooks = { showTab() {} };  // the page sets showTab
 const view = PanelView.create($("panelHost"));
 let patches = [], patterns = [], shown = [], current = -1, group = "A", presetAt = -1;
 let live = null, midi = null;  // the shown patch as an edit buffer that follows the unit's CCs; the MIDI link
+let sentPatch = false, warned = false;  // Send patch pressed since this patch was shown; the mismatch hint shown
 
 function renderPatterns(label) {
   $("patSrc").textContent = label ? `Presets · ${label}` : "Presets";
@@ -193,7 +194,9 @@ function openPatch(loc) {
 }
 
 view.onhover = (h) => {
-  $("info").textContent = h ? `${h.label}: ${h.value}   ·   ${h.cc}   ·   stored ${h.stored}` : "";
+  const a = h && Object.entries(ctlMap()).find(([, t]) => t.control === h.control && t.env === h.env);
+  const as = a ? `   ·   controller CC ${a[0].split(":")[1]} ch ${a[0].split(":")[0]}` : "";
+  $("info").textContent = h ? `${h.label}: ${h.value}   ·   ${h.cc}   ·   stored ${h.stored}${as}` : "";
 };
 
 /* The page hands over the records to show: { label, patches, patterns }, each record { slot, loc, name,
@@ -299,6 +302,8 @@ function select(i) {
   $("pName").textContent = p.name;
   live = PanelCore.editBuffer(p.bytes);
   $("pEdited").hidden = true;
+  sentPatch = warned = false;
+  lastTo.clear();
   if (midi) $("midiSend").disabled = !midi.connected;
   view.update(PanelCore.decode(p.bytes));
   $("menu").replaceChildren(...menuGroups(PanelCore.decodeMenu(p.bytes)));
@@ -339,17 +344,22 @@ $("midiConnect").onclick = async () => {
         $("midiStatus").textContent = ok ? "JUPITER-08 connected" : "JUPITER-08 not found (USB, powered on?)";
         $("midiStatus").className = ok ? "on" : "";
         $("midiSend").disabled = !ok || current < 0;
+        renderControllers(s.controllers || []);
       },
       onCC: (cc, v) => {
         if (!$("midiFollow").checked || !live || $("view").hidden) return;
         const id = live.apply(cc, v);
         if (!id) return;
         view.update(PanelCore.decode(live.rec));
-        $("pEdited").hidden = false;
+        markEdited("moved on the unit (not saved)");
         flash(id);
       },
     });
     $("midiConnect").hidden = true;
+    $("ctlBar").hidden = false;
+    renderControllers(midi.controllers());
+    midi.useController(ctl.selected, onController);
+    renderAssignments();
     $("midiChLabel").hidden = $("midiFollowLabel").hidden = $("midiSend").hidden = false;
   } catch (e) {
     $("midiStatus").textContent = `MIDI: ${e.message}`;
@@ -359,8 +369,119 @@ $("midiCh").onchange = () => { store.set("jp08.midiChannel", $("midiCh").value);
 $("midiSend").onclick = () => {
   if (!midi || !live) return;
   const ccs = PanelCore.patchCCs(live.rec);
-  if (midi.send(ccs)) $("midiStatus").textContent = `sent ${ccs.length} CCs to the edit buffer (not saved)`;
+  if (midi.send(ccs)) { $("midiStatus").textContent = `sent ${ccs.length} CCs to the edit buffer (not saved)`; sentPatch = true; }
 };
+
+/* Editing from the page: a drag becomes the CCs the unit's own control would send, applied to the
+ * shown edit buffer by the same rules as following (so the drawing shows what the unit stores) and,
+ * when MIDI is connected, sent to the unit. Nothing is saved, here or on the unit. */
+function markEdited(text) { $("pEdited").textContent = text; $("pEdited").hidden = false; }
+view.setEditable(true);
+view.onedit = ({ control, env, to, now }) => edit(control, env, to, now);
+function edit(control, env, to, now) {
+  if (!live) return;
+  if (!now) { const v = PanelCore.decode(live.rec)[control]; now = env ? v[env] : v; }
+  const ccs = PanelCore.controlCCs(control, env, to, now);
+  if (!ccs.length) return;
+  for (const [cc, v] of ccs) live.apply(cc, v);
+  view.update(PanelCore.decode(live.rec));
+  const sending = !!(midi && midi.connected);
+  if (sending) {
+    midi.send(ccs);
+    if (!sentPatch && !warned) {
+      warned = true;
+      $("midiStatus").textContent = "editing the unit's current sound: Send patch first to start from this one";
+    }
+  }
+  markEdited(sending ? "edited, sent to the unit (not saved)" : "edited here only (MIDI not connected; not saved)");
+}
+
+/* A MIDI controller (keyboard, control surface) picked from a list, its CCs assigned to panel controls by
+ * learning: press Assign, click a control, move a knob on the controller. A controller CC then moves that
+ * control exactly as a drag does (edit() above). Assignments are kept in this browser per controller name,
+ * keyed by channel and CC: { selected, maps: { name: { "ch:cc": { control, env, label } } } }. */
+const CTL_KEY = "jp08.controllerMap";
+const ctl = (() => { try { const v = JSON.parse(store.get(CTL_KEY)); if (v && v.maps) return v; } catch {} return { selected: null, maps: {} }; })();
+const saveCtl = () => store.set(CTL_KEY, JSON.stringify(ctl));
+const ctlMap = () => (ctl.selected ? (ctl.maps[ctl.selected] = ctl.maps[ctl.selected] || {}) : {});
+let learning = false, pending = null;
+const lastTo = new Map();  // per assignment: the last target sent, so a controller's repeats are not resent
+const controlById = {}, sectionOf = {};
+for (const sec of PanelCore.SECTIONS) for (const c of sec.controls) { controlById[c.id] = c; sectionOf[c.id] = sec.label; }
+const targetLabel = ({ control, env, label }) => (env || control === "env1_pol" ? label : `${sectionOf[control]} ${label}`);
+
+function renderControllers(names) {
+  const sel = $("ctlIn"), list = [...new Set([...names, ...(ctl.selected ? [ctl.selected] : [])])];
+  sel.replaceChildren(new Option("none", ""), ...list.map((n) => new Option(names.includes(n) ? n : `${n} (not connected)`, n)));
+  sel.value = ctl.selected || "";
+  $("ctlLearn").disabled = !ctl.selected;
+}
+function renderAssignments() {
+  const m = ctlMap();
+  $("ctlList").replaceChildren(...Object.entries(m).sort(([a], [b]) => {
+    const [ca, na] = a.split(":").map(Number), [cb, nb] = b.split(":").map(Number);
+    return ca - cb || na - nb;
+  }).map(([k, t]) => {
+    const [ch, cc] = k.split(":");
+    const chip = document.createElement("span");
+    chip.textContent = `CC ${cc} · ch ${ch} → ${targetLabel(t)}`;
+    const x = document.createElement("button");
+    x.type = "button"; x.textContent = "×"; x.title = "Remove this assignment"; x.setAttribute("aria-label", `Remove CC ${cc} channel ${ch}`);
+    x.onclick = () => { delete m[k]; saveCtl(); renderAssignments(); };
+    chip.append(x);
+    return chip;
+  }));
+}
+function setLearning(on) {
+  learning = on; pending = null;
+  view.setLearning(on);
+  document.querySelectorAll(".jp-panel .learnsel").forEach((g) => g.classList.remove("learnsel"));
+  $("ctlLearn").textContent = on ? "Done" : "Assign…";
+  $("ctlLearn").classList.toggle("on", on);
+  $("ctlStatus").textContent = on ? "click a control on the panel" : "";
+}
+view.onpick = (t) => {
+  pending = t;
+  document.querySelectorAll(".jp-panel .learnsel").forEach((g) => g.classList.remove("learnsel"));
+  document.querySelectorAll(`.jp-panel [data-id="${t.control}"]`).forEach((g) => {
+    if (!t.env || g.querySelector(`.${t.env}`)) g.classList.add("learnsel");
+  });
+  $("ctlStatus").textContent = `move a knob, fader or button on ${ctl.selected} for ${targetLabel(t)}`;
+};
+function onController(ch, cc, v) {
+  const key = `${ch}:${cc}`, m = ctlMap();
+  if (learning) {
+    if (!pending) return;
+    // One CC drives one control, and a control answers to one CC: the newest assignment replaces both.
+    for (const k of Object.keys(m)) if (m[k].control === pending.control && m[k].env === pending.env) delete m[k];
+    m[key] = { control: pending.control, env: pending.env, label: pending.label };
+    saveCtl(); renderAssignments();
+    $("ctlStatus").textContent = `CC ${cc} (ch ${ch}) → ${targetLabel(pending)}. Click another control, or Done`;
+    pending = null;
+    document.querySelectorAll(".jp-panel .learnsel").forEach((g) => g.classList.remove("learnsel"));
+    return;
+  }
+  const t = m[key];
+  if (!t || !live || $("view").hidden) return;
+  // The controller's 0-127 spans the control: a fader or knob's travel, or a switch's positions in equal bins.
+  const labels = PanelCore.positions(controlById[t.control], t.env || undefined);
+  const to = labels ? { index: Math.min(labels.length - 1, Math.floor((v * labels.length) / 128)) } : { pos: v / 127 };
+  const sig = JSON.stringify(to);
+  if (lastTo.get(key) === sig) return;
+  lastTo.set(key, sig);
+  edit(t.control, t.env, to);
+  flash(t.control);
+}
+$("ctlIn").onchange = () => {
+  ctl.selected = $("ctlIn").value || null; saveCtl();
+  lastTo.clear(); setLearning(false);
+  $("ctlLearn").disabled = !ctl.selected;
+  const here = midi && midi.useController(ctl.selected, onController);
+  $("ctlStatus").textContent = ctl.selected && !here ? "not connected; assignments apply when it is" : "";
+  renderAssignments();
+};
+$("ctlLearn").onclick = () => setLearning(!learning);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && learning) setLearning(false); });
 
 /* What the page uses. */
 function open(kind, loc) {

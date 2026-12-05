@@ -163,6 +163,7 @@
       el("line", { x1: x - 7, x2: x + 7, y1: 0, y2: 0, class: "capline" }, cap);
       const val = text(g, x, y1 + 24, "", "val");
       const unit = text(g, x, y1 + 36, "", "unit");  // measured physical value, where calibrated
+      it.drag = { type: "fader", y1, h: SLIDER_H };
       return (u) => {
         cap.setAttribute("transform", `translate(0 ${u.pos == null ? y1 : y1 - u.pos * SLIDER_H})`);
         cap.classList.toggle("unknown", u.pos == null);
@@ -198,6 +199,7 @@
       const val = text(g, x, vy, "", "val knobval");
       const sub = text(g, x, vy + 12, "", "sub");
       it.bottom = vy + 15;  // below the second value line, which hover areas must not cut through
+      it.drag = { type: "knob", n: geo.angles ? geo.angles.length : 0 };
       return (v) => {
         const deg = angle(geo, c, v);
         ptr.setAttribute("transform", `rotate(${deg == null ? 0 : deg} ${x} ${cy})`);
@@ -221,6 +223,7 @@
         thumb.setAttribute("width", 12); thumb.setAttribute("height", 8);
         place = (i) => thumb.setAttribute("transform", `translate(${sx + i * step - 6} ${top + 9})`);
         it.bottom = top + 22;
+        it.drag = { type: "switch", points: labels.map((_, i) => [sx + i * step, top + 13]) };
       } else {
         const two = stacked(labels), step = two ? SW_STEP2 : 20, sx = x, row = (i) => (BOTTOM_UP.has(it.c.id) ? n - 1 - i : i);
         const t0 = top + (two ? SW_HEAD : 0);
@@ -236,6 +239,7 @@
         });
         place = (i) => thumb.setAttribute("transform", `translate(${sx - 4} ${t0 + row(i) * step - 5})`);
         it.bottom = t0 + (n - 1) * step + (two ? 21 : 11);  // under the slot, or the label printed below it
+        it.drag = { type: "switch", points: labels.map((_, i) => [sx, t0 + row(i) * step]) };
       }
       g.appendChild(thumb);
       // The thumb beside its label is the value. When the patch holds no position (ENV-1 POL with ENV
@@ -262,8 +266,8 @@
   }
 
   function create(container) {
-    const view = { svg: null, onhover: null, values: {} };
-    let setters = {}, groups = {}, rows = null, led = null, oneRowWidth = 0;
+    const view = { svg: null, onhover: null, onedit: null, values: {} };
+    let setters = {}, groups = {}, rows = null, led = null, oneRowWidth = 0, editable = false, learning = false;
 
     function layout(nRows) {
       const secs = sections(), byId = Object.fromEntries(secs.map((s) => [s.id, s]));
@@ -274,7 +278,7 @@
       const secWidth = (s) => s.columns.reduce((w, col) => w + colWidth(col), 0) + 2 * INSET + (hasScale(s) ? SCALE : 0);
       const rowWidth = (ids) => ids.reduce((w, id) => w + secWidth(byId[id]), 0) + (ids.length - 1) * GAP + 2 * PAD;
       const width = Math.max(...rowIds.map(rowWidth)), H = rowIds.length * ROW_H;
-      const svg = el("svg", { viewBox: `0 0 ${width} ${H}`, class: "jp-panel", role: "img", "aria-label": "Jupiter-08 panel" });
+      const svg = el("svg", { viewBox: `0 0 ${width} ${H}`, class: "jp-panel" + (editable ? " editable" : "") + (learning ? " learning" : ""), role: "img", "aria-label": "Jupiter-08 panel" });
       el("rect", { x: 0, y: 0, width, height: H, rx: 8, class: "face" }, svg);
       setters = {}; groups = {};
       rowIds.forEach((ids, r) => {
@@ -308,7 +312,8 @@
             setters[sid] = it.env ? (v) => { if (prev) prev(v); set(v[it.env]); } : set;
             (groups[sid] = groups[sid] || []).push(g);
             g.addEventListener("pointerenter", () => view.onhover && view.onhover(describe(it, view.values[sid])));
-            g.addEventListener("pointerleave", () => view.onhover && view.onhover(null));
+            g.addEventListener("pointerleave", (e) => { if (!g.hasPointerCapture(e.pointerId)) view.onhover && view.onhover(null); });
+            g.addEventListener("pointerdown", (e) => startDrag(e, it, g, sid));
            }
            // A knob's value can hang past the next control's top (VCO-2 RANGE over SYNC, FINE TUNE over
            // WAVEFORM); the boundary between their hover areas moves down to clear it.
@@ -354,6 +359,70 @@
     };
     view.update = (values) => { for (const id in values) view.set(id, values[id]); };
     view.highlight = (id, on) => (groups[id] || []).forEach((g) => g.classList.toggle("lit", on));
+    /** Editing on: dragging a control calls view.onedit({ control, env, to, now }), where `to` is
+     * { pos } or { index } (see PanelCore.controlCCs). The view moves only when the page calls
+     * view.update with the result, so it always shows what the edit buffer holds. */
+    view.setEditable = (on) => { editable = !!on; if (view.svg) view.svg.classList.toggle("editable", editable); };
+    /** Learn mode: pressing a control calls view.onpick({ control, env, label }) instead of editing it. */
+    view.setLearning = (on) => { learning = !!on; if (view.svg) view.svg.classList.toggle("learning", learning); };
+
+    /* Faders follow the pointer (grabbing the cap keeps it under the pointer; pressing the track
+     * jumps there). Knobs turn with vertical movement, 150 px end to end, 600 with Shift. Switches
+     * take the position nearest the pointer. */
+    function startDrag(e, it, g, sid) {
+      if (learning && e.button === 0 && view.onpick) {
+        e.preventDefault();
+        const d = describe(it, view.values[sid]);
+        view.onpick({ control: sid, env: it.env || null, label: d ? d.label : it.c.label });
+        return;
+      }
+      if (!editable || !view.onedit || e.button !== 0 || !it.drag || !view.values[sid]) return;
+      const half = () => (it.env ? view.values[sid][it.env] : view.values[sid]);
+      const d = it.drag, u = half();
+      e.preventDefault();
+      g.setPointerCapture(e.pointerId);
+      g.classList.add("dragging");
+      const local = (ev) => new DOMPoint(ev.clientX, ev.clientY).matrixTransform(g.getScreenCTM().inverse());
+      const clamp = (x) => Math.min(1, Math.max(0, x));
+      let grab = 0, last = null, startY = e.clientY, startPos = 0, shift = e.shiftKey;
+      if (d.type === "fader") {
+        const capY = d.y1 - (u.pos == null ? 0 : u.pos) * d.h, y = local(e).y;
+        grab = Math.abs(y - capY) <= 8 ? y - capY : 0;
+      } else if (d.type === "knob") startPos = d.n ? Math.max(0, u.index) / (d.n - 1) : u.pos == null ? 0.5 : u.pos;
+      const target = (ev) => {
+        if (d.type === "fader") return { pos: Math.round(clamp((d.y1 - (local(ev).y - grab)) / d.h) * 127) / 127 };
+        if (d.type === "switch") {
+          const p = local(ev);
+          let best = 0, bd = Infinity;
+          d.points.forEach(([x, y], i) => { const dd = (x - p.x) ** 2 + (y - p.y) ** 2; if (dd < bd) { bd = dd; best = i; } });
+          return { index: best };
+        }
+        // A knob: Shift changes the scale mid-turn without a jump, by restarting from where it is.
+        if (ev.shiftKey !== shift) { startPos = clamp(startPos + (startY - ev.clientY) / (shift ? 600 : 150)); startY = ev.clientY; shift = ev.shiftKey; }
+        const pos = clamp(startPos + (startY - ev.clientY) / (shift ? 600 : 150));
+        return d.n ? { index: Math.round(pos * (d.n - 1)) } : { pos: Math.round(pos * 127) / 127 };
+      };
+      const step = (ev) => {
+        const to = target(ev), key = JSON.stringify(to);
+        if (key === last) return;
+        last = key;
+        view.onedit({ control: sid, env: it.env || null, to, now: half() });
+        if (view.onhover) view.onhover(describe(it, view.values[sid]));
+      };
+      const move = (ev) => step(ev);
+      const end = (ev) => {
+        g.removeEventListener("pointermove", move);
+        g.removeEventListener("pointerup", end);
+        g.removeEventListener("pointercancel", end);
+        g.classList.remove("dragging");
+        if (g.hasPointerCapture(ev.pointerId)) g.releasePointerCapture(ev.pointerId);
+      };
+      g.addEventListener("pointermove", move);
+      g.addEventListener("pointerup", end);
+      g.addEventListener("pointercancel", end);
+      // A knob starts from where it is; pressing a fader's track or a switch position takes effect at once.
+      if (d.type !== "knob") step(e);
+    }
     return view;
   }
 

@@ -341,7 +341,29 @@
     return out;
   }
 
-  const api = { SECTIONS, MENU, ENVS, decode, decodeMenu, positions, ccTable, read, physical, fmtPhysical, editBuffer, patchCCs };
+  /** The CCs that move one panel control to a new place, for editing from the page: `to` is
+   * { pos } (0..1 along a fader's or continuous knob's travel) or { index } (a switch or detented
+   * knob's position, panel order). `now` is the control's decoded value (one envelope's half for a
+   * dual control); VCO-2 RANGE needs it for the CC its mode uses. MIX sends CC 16 and 17 together,
+   * summing to 127, as the unit's own knob does (captured from the unit over MIDI).
+   * Feed the result through editBuffer().apply to see what the unit stores. */
+  function controlCCs(id, env, to, now) {
+    let c = null;
+    for (const s of SECTIONS) for (const x of s.controls) if (x.id === id) c = x;
+    if (!c) return [];
+    const cc = (p) => Math.max(0, Math.min(127, Math.round(p * 127)));
+    if (id === "mix") { const b = cc(to.pos); return [[16, 127 - b], [17, b]]; }
+    if (id === "vco2_range") return [[(now && now.cc_number) || 62, cc(to.pos)]];
+    if (id === "env1_pol") return [[106, to.index ? 127 : 0]];
+    const num = c.dual ? c.dual[env].cc : c.cc, m = c.dual ? c.dual[env].map || c.map : c.map;
+    if (m.kind === "options") {
+      const n = m.options.length, i = Math.max(0, Math.min(n - 1, to.index));
+      return [[num, Math.round((i * 127) / (n - 1))]];  // the value the panel sends at that position
+    }
+    return [[num, cc(to.pos)]];
+  }
+
+  const api = { SECTIONS, MENU, ENVS, decode, decodeMenu, positions, ccTable, read, physical, fmtPhysical, editBuffer, patchCCs, controlCCs };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.PanelCore = api;
 })(this);

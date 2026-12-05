@@ -5,8 +5,9 @@ stored in every patch and preset slot, bring patches and presets in from other b
 where you want, and build a new backup to restore. Two more tabs read the same backup:
 
 - a **Patch Viewer/Editor** that shows where every control sits for a patch, and, in a browser that
-  supports Web MIDI, can follow the edits made on the unit over MIDI and push patch settings from the
-  browser to the unit.
+  supports Web MIDI, can follow the edits made on the unit over MIDI, edit the patch by dragging the
+  panel's knobs and sliders (sent live to the unit), take a MIDI controller's knobs and faders as panel
+  controls, and push patch settings from the browser to the unit.
 
 - a **Preset Viewer** that shows the sequences stored in each preset, the patches associated with each
   preset, and the preset settings, including reverb and delay effect settings.
@@ -15,7 +16,7 @@ The Jupiter-08 has no SysEx, so the only way to move patches onto it in bulk is 
 restore. This tool edits the backup file so that a restore brings in exactly the patches you chose,
 and nothing else changes.
 
-> **Status: v0.2.** Human-designed and human-tested on a real Jupiter-08, and written with AI
+> **Status: v0.3.** Human-designed and human-tested on a real Jupiter-08, and written with AI
 > assistance. The design and interaction ideas are the author's, and each feature was tested by a
 > person on the unit. Each hardware claim below was checked on the unit.
 >
@@ -82,7 +83,8 @@ stays. Turn on **Include empty slots** to copy them too, which clears the destin
 
 ## The viewers
 
-Both viewers are read-only views of the backup you loaded. The Detail panel's **View** button opens
+The viewers show the backup you loaded; the Patch Viewer/Editor can also edit the unit's current sound
+over MIDI, but nothing in either changes your backup file. The Detail panel's **View** button opens
 a patch or preset from your memory or from a source. They label how sure they are:
 **Known** (checked against the manual or the unit), **Likely** (fits every observation so far) and
 **Observed** (seen on the unit, not explained). Anything not yet decoded says so rather than
@@ -97,9 +99,19 @@ patches with ↑/↓.
 **MIDI (Chrome or Edge; Safari has no Web MIDI).** *Connect MIDI*, pick the channel (LOWER is
 channel 2 on the unit this was tested on), and *follow the unit* shows the panel moving as you turn
 knobs. *Send patch to unit* puts the patch's panel controls in the unit's **edit buffer**. Nothing is
-sent unless you press it, and nothing is saved on the unit until you press its own save button.
-Effects and menu settings have no MIDI control and are not sent. The Roland USB driver must be
-installed.
+saved on the unit until you press its own save button. Effects and menu settings have no MIDI control
+and are not sent. The Roland USB driver must be installed.
+
+**Editing.** Drag a fader up or down, a knob up or down (hold Shift for finer steps), or a switch to
+the position you want. Each move is sent to the unit as the same MIDI CC its own control sends, and the
+panel shows the value the unit stores. The unit edits whatever sound it currently holds, so press
+*Send patch to unit* first if you want to start from the patch on screen. Without MIDI connected,
+edits change only the page. Nothing is saved, on the page or on the unit.
+
+**MIDI controller.** Once MIDI is connected, a Controller bar under the panel lists your other MIDI
+inputs. Pick one, press *Assign…*, click a control on the panel, then move a knob, fader or button on
+the controller; repeat for more controls and press *Done* (or Esc). Assignments are kept in this
+browser for each controller, and come back when it is plugged in again.
 
 ### Preset Viewer
 
@@ -124,8 +136,9 @@ These settings were decoded from one unit on firmware 1.00 and may differ on oth
 slot, a whole group of 48 patches merged, and a file using move, swap, clearing a slot and copying a
 pattern each restore and back up again byte-identical.
 
-**Viewers and MIDI:** checked on the same unit: the viewers against its backups, and the MIDI follow
-and send-to-edit-buffer (which does not save) from Chrome.
+**Viewers and MIDI:** checked on the same unit: the viewers against its backups, and from Chrome the
+MIDI follow, send-to-edit-buffer (which does not save), editing by dragging, and controller
+assignments.
 
 **Not yet verified:** restores from units on other firmware versions, and the viewers' decoding on
 anything but firmware 1.00. If yours differs, the tool
